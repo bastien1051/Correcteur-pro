@@ -65,3 +65,25 @@ export function pdfBlob(letter: Letter): Blob {
   const data = doc.output('arraybuffer')
   return new Blob([data], { type: 'application/pdf' })
 }
+
+export function pdfFromText(text: string): Blob {
+  const doc = new jsPDF({ unit: 'mm', format: 'a4', compress: true })
+  const margin = 20
+  const width = 210 - margin * 2
+  let y = 20
+  doc.setFont('times', 'normal')
+  doc.setFontSize(12)
+  for (const block of text.replace(/\r\n/g, '\n').split(/\n{2,}/)) {
+    const paragraph = block.trim()
+    if (!paragraph) continue
+    const lines = doc.splitTextToSize(pdfText(paragraph), width) as string[]
+    const height = lines.length * 5.6
+    if (y + height > 280) {
+      doc.addPage()
+      y = 20
+    }
+    doc.text(lines, margin, y, { align: 'left', maxWidth: width })
+    y += height + 4
+  }
+  return new Blob([doc.output('arraybuffer')], { type: 'application/pdf' })
+}

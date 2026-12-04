@@ -23,9 +23,12 @@ const base: Values = {
   poste: 'assistante de librairie',
   entreprise: 'Maisons Dupont',
   formation: 'libraire',
-  motivation: 'je souhaite conseiller les lecteurs et tenir le rayon jeunesse',
+  typeLettre: 'premier',
+  metier: 'librairie',
+  qualites: 'rigoureuse, accueillante',
+  motivation: 'conseiller les lecteurs',
   disponibilite: 'à compter du 1er janvier 2027',
-  experience: 'j’ai tenu un stand au salon du livre de Lyon',
+  experience: 'stage au salon du livre',
   competences: 'le sens de l’accueil et la gestion d’un rayon',
   ancienMetier: 'vendeuse',
   parcours: 'dix ans de vente',
@@ -102,7 +105,7 @@ describe('courriers', () => {
 
   it('omet le téléphone lorsqu’il est vide et tous les modèles restent complets', () => {
     for (const template of TEMPLATES) {
-      const values: Values = { ...base, telephone: '', email: '', service: '', experience: '', parcours: '', pieces: '' }
+      const values: Values = { ...base, telephone: '', email: '', service: '', parcours: '', pieces: '' }
       if (template.id === 'attestation') values.destinataire = ''
       const missing = missingFields(template, values).map((field) => field.id)
       expect(missing, template.id).toEqual([])

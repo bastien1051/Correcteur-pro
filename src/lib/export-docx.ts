@@ -59,3 +59,16 @@ export async function docxBlob(letter: Letter): Promise<Blob> {
   })
   return Packer.toBlob(document)
 }
+
+export async function docxFromText(text: string): Promise<Blob> {
+  const blocks = text.replace(/\r\n/g, '\n').split(/\n{2,}/).map((block) => block.trim()).filter(Boolean)
+  const children = (blocks.length ? blocks : [text]).map((block) => paragraph(block, { align: AlignmentType.LEFT, after: 200 }))
+  const document = new Document({
+    styles: { default: { document: { run: { font: FONT, size: 24 } } } },
+    sections: [{
+      properties: { page: { margin: { top: 1134, bottom: 1134, left: 1134, right: 1134 } } },
+      children,
+    }],
+  })
+  return Packer.toBlob(document)
+}

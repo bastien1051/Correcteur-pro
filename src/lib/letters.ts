@@ -1,3 +1,5 @@
+import { composeMotivation, expandProse, type LetterKind } from './compose'
+
 export type FieldKind = 'text' | 'textarea' | 'date' | 'select' | 'email' | 'tel'
 
 export type Field = {
@@ -162,7 +164,7 @@ function signature(values: Values): string {
   return [val(values, 'prenom'), val(values, 'nom')].filter(Boolean).join(' ')
 }
 
-function letter(values: Values, subject: string, paragraphs: string[], extra: Partial<Letter> = {}): Letter {
+export function letter(values: Values, subject: string, paragraphs: string[], extra: Partial<Letter> = {}): Letter {
   return {
     sender: senderLines(values),
     recipient: recipientLines(values),
@@ -212,28 +214,56 @@ export function protectedValues(values: Values): string[] {
   return [...PROTECTED_IDS.map((id) => val(values, id)), full].filter((item) => item.length >= 3)
 }
 
+function typeField(preset: LetterKind): Field {
+  const options = [
+    { value: 'premier', label: 'Premier emploi' },
+    { value: 'reconversion', label: 'Reconversion' },
+    { value: 'spontanee', label: 'Candidature spontanée' },
+    { value: 'alternance', label: 'Alternance ou stage' },
+  ]
+  options.sort((a, b) => Number(b.value === preset) - Number(a.value === preset))
+  return choice('typeLettre', 'Type de candidature', options)
+}
+
+function motivationFields(preset: LetterKind): Field[] {
+  return [
+    ...IDENTITY,
+    ...RECIPIENT,
+    typeField(preset),
+    text('poste', 'Poste visé'),
+    text('entreprise', 'Entreprise'),
+    text('metier', 'Métier ou secteur', { hint: 'Par exemple : transport routier, vente, travail social.' }),
+    text('experience', 'Expérience', { hint: 'Les années et quelques mots. Exemple : 10 ans, livraisons nationales. Premier emploi : stage en caisse, ou aucun.' }),
+    text('qualites', 'Qualités', { hint: 'Quelques mots, séparés par des virgules. Exemple : rigoureux, ponctuel.' }),
+    area('motivation', 'Pourquoi cette entreprise', { required: false, rows: 3, hint: 'Facultatif. Quelques mots seulement : la lettre sera rédigée.' }),
+    text('disponibilite', 'Disponibilité', { required: false, hint: 'Par exemple : immédiatement, ou à compter du 1er mars 2027.' }),
+    piecesField(),
+  ]
+}
+
+function buildMotivation(values: Values, preset: LetterKind): Letter {
+  const type = (val(values, 'typeLettre') || preset) as LetterKind
+  const composed = composeMotivation({
+    femme: femme(values),
+    poste: val(values, 'poste'),
+    entreprise: val(values, 'entreprise') || val(values, 'destinataire'),
+    metier: val(values, 'metier') || val(values, 'formation') || val(values, 'poste'),
+    experience: val(values, 'experience') || val(values, 'parcours') || 'aucun',
+    qualites: val(values, 'qualites') || val(values, 'competences') || 'sérieux',
+    why: val(values, 'motivation'),
+    disponibilite: val(values, 'disponibilite'),
+    type,
+  }, Number(values.variant || '0'))
+  return letter(values, composed.subject, composed.paragraphs)
+}
+
 const motivationPremier: Template = {
   id: 'motivation-premier',
   group: 'Candidature',
-  title: 'Lettre de motivation — premier emploi',
-  description: 'Pour une première embauche, après une formation ou un stage.',
-  fields: [
-    ...IDENTITY,
-    ...RECIPIENT,
-    text('poste', 'Poste visé'),
-    text('entreprise', 'Entreprise'),
-    text('formation', 'Formation suivie', { hint: 'Intitulé du diplôme ou de la formation.' }),
-    area('experience', 'Stage, projet ou expérience', { required: false, hint: 'Quelques faits concrets. Laissez vide s’il n’y en a pas.' }),
-    area('motivation', 'Ce que vous voulez faire dans ce poste'),
-    text('disponibilite', 'Disponibilité', { hint: 'Par exemple : immédiatement, ou à compter du 1er mars 2027.' }),
-    piecesField(),
-  ],
-  build: (values) => letter(values, `Candidature au poste de ${val(values, 'poste')}`, [
-    `Actuellement en fin de formation de ${val(values, 'formation')}, je vous présente ma candidature au poste de ${val(values, 'poste')} au sein de ${val(values, 'entreprise')}. Ce serait mon premier emploi, et je souhaite le commencer dans une maison dont le sérieux correspond à ce que j’ai appris.`,
-    val(values, 'experience') ? asParagraph(val(values, 'experience')) : '',
-    asParagraph(val(values, 'motivation')),
-    `Je suis disponible ${val(values, 'disponibilite').replace(/\.$/, '')}, et je serais ${acc(values, 'heureux', 'heureuse')} de vous rencontrer afin de vous présenter mon parcours de vive voix.`,
-  ]),
+  title: 'Lettre de motivation',
+  description: 'Indiquez le poste, l’expérience et quelques qualités. La lettre est rédigée, elle ne recopie pas vos mots.',
+  fields: motivationFields('premier'),
+  build: (values) => buildMotivation(values, 'premier'),
 }
 
 const motivationReconversion: Template = {
@@ -241,23 +271,8 @@ const motivationReconversion: Template = {
   group: 'Candidature',
   title: 'Lettre de motivation — reconversion',
   description: 'Pour expliquer un changement de métier sans vous justifier plus qu’il ne faut.',
-  fields: [
-    ...IDENTITY,
-    ...RECIPIENT,
-    text('poste', 'Poste visé'),
-    text('entreprise', 'Entreprise'),
-    text('formation', 'Nouvelle formation'),
-    text('ancienMetier', 'Métier exercé auparavant'),
-    area('competences', 'Compétences que vous réutilisez', { hint: 'Par exemple : le sens du contact et la tenue d’un planning.' }),
-    area('motivation', 'Pourquoi cette entreprise et ce métier'),
-    piecesField(),
-  ],
-  build: (values) => letter(values, `Candidature au poste de ${val(values, 'poste')} — reconversion`, [
-    `Après plusieurs années comme ${val(values, 'ancienMetier')}, j’ai choisi une reconversion. J’ai suivi une formation de ${val(values, 'formation')} afin d’exercer le métier de ${val(values, 'poste')}.`,
-    `Cette décision est réfléchie. De mon métier précédent, je retiens notamment ${lowerFirst(val(values, 'competences').replace(/\.$/, ''))}. Ces acquis, et la rigueur déjà pratiquée, me seront utiles dans ce nouveau cadre.`,
-    asParagraph(val(values, 'motivation')),
-    `Je souhaite mettre cette expérience au service de ${val(values, 'entreprise')}. Je reste à votre disposition pour un entretien, au moment qui vous conviendra.`,
-  ]),
+  fields: motivationFields('reconversion'),
+  build: (values) => buildMotivation(values, 'reconversion'),
 }
 
 const motivationSpontanee: Template = {
@@ -265,21 +280,8 @@ const motivationSpontanee: Template = {
   group: 'Candidature',
   title: 'Lettre de motivation — candidature spontanée',
   description: 'Quand aucune offre n’est publiée et que vous écrivez directement à l’entreprise.',
-  fields: [
-    ...IDENTITY,
-    ...RECIPIENT,
-    text('poste', 'Fonction que vous pouvez tenir'),
-    text('entreprise', 'Entreprise'),
-    area('parcours', 'Parcours en quelques lignes', { required: false }),
-    area('motivation', 'Ce que vous proposez à cette entreprise'),
-    piecesField(),
-  ],
-  build: (values) => letter(values, `Candidature spontanée — ${val(values, 'poste')}`, [
-    `Je me permets de vous adresser une candidature spontanée afin de rejoindre ${val(values, 'entreprise')}, pour y tenir la fonction de ${val(values, 'poste')}.`,
-    val(values, 'parcours') ? asParagraph(val(values, 'parcours')) : '',
-    asParagraph(val(values, 'motivation')),
-    `Je serais ${acc(values, 'heureux', 'heureuse')} d’en parler avec vous, même brièvement, afin de voir si mon profil peut être utile à votre équipe.`,
-  ]),
+  fields: motivationFields('spontanee'),
+  build: (values) => buildMotivation(values, 'spontanee'),
 }
 
 const motivationAlternance: Template = {
@@ -287,32 +289,8 @@ const motivationAlternance: Template = {
   group: 'Candidature',
   title: 'Lettre de motivation — alternance ou stage',
   description: 'Pour une convention de stage ou un contrat d’alternance.',
-  fields: [
-    ...IDENTITY,
-    ...RECIPIENT,
-    choice('contrat', 'Contrat recherché', [
-      { value: 'alternance', label: 'Alternance' },
-      { value: 'stage', label: 'Stage' },
-    ]),
-    text('poste', 'Mission ou poste'),
-    text('entreprise', 'Entreprise'),
-    text('formation', 'Formation en cours'),
-    text('etablissement', 'Établissement'),
-    text('periode', 'Période', { hint: 'Par exemple : du 1er septembre 2027 au 31 août 2028.' }),
-    text('rythme', 'Rythme', { hint: 'Par exemple : trois jours en entreprise, deux jours en cours.' }),
-    area('motivation', 'Ce que vous venez apprendre et apporter'),
-    piecesField(),
-  ],
-  build: (values) => {
-    const contrat = val(values, 'contrat') === 'stage' ? 'un stage' : 'une alternance'
-    return letter(values, `Recherche ${contrat} — ${val(values, 'poste')}`, [
-      `${acc(values, 'Étudiant', 'Étudiante')} en ${val(values, 'formation')} à ${val(values, 'etablissement')}, je recherche ${contrat} au sein de ${val(values, 'entreprise')}, pour la mission de ${val(values, 'poste')}.`,
-      `La période envisagée est la suivante : ${val(values, 'periode').replace(/\.$/, '')}. Le rythme prévu est le suivant : ${val(values, 'rythme').replace(/\.$/, '')}.`,
-      asParagraph(val(values, 'motivation')),
-      'Cette expérience doit me permettre de mettre en pratique ce que j’apprends et d’être utile à votre équipe dès les premières semaines. L’établissement pourra vous adresser la convention correspondante.',
-      'Je me tiens à votre disposition pour un entretien.',
-    ])
-  },
+  fields: motivationFields('alternance'),
+  build: (values) => buildMotivation(values, 'alternance'),
 }
 
 function resiliationFields(extra: Field[]): Field[] {
@@ -338,7 +316,7 @@ const resiliationAbonnement: Template = {
   build: (values) => letter(values, `Résiliation de l’abonnement n°\u00a0${val(values, 'reference')}`, [
     `Je vous informe de ma décision de résilier l’abonnement n°\u00a0${val(values, 'reference')}, souscrit le ${when(values, 'dateContrat')} auprès de ${val(values, 'organisme')}.`,
     `Je vous prie de mettre fin à ce contrat à compter du ${when(values, 'dateEffet')}, dans le respect du préavis prévu, et de cesser tout prélèvement au-delà de cette date. Merci de me confirmer par écrit la date de fin et, s’il y a lieu, de me rembourser les sommes trop-perçues.`,
-    val(values, 'motif') ? asParagraph(val(values, 'motif')) : '',
+    val(values, 'motif') ? `J’ajoute le contexte, sans le délayer : ${expandProse(val(values, 'motif'), 'motif')}.` : '',
     'Je vous remercie de m’adresser la confirmation de résiliation.',
   ]),
 }
@@ -354,7 +332,7 @@ const resiliationBox: Template = {
   build: (values) => letter(values, `Résiliation de l’abonnement internet n°\u00a0${val(values, 'reference')}`, [
     `Je vous informe de la résiliation de mon abonnement internet n°\u00a0${val(values, 'reference')}, souscrit le ${when(values, 'dateContrat')} auprès de ${val(values, 'organisme')}, pour le logement situé au ${val(values, 'adresseInstallation') || val(values, 'adresse')}.`,
     `Je vous prie d’y mettre fin au ${when(values, 'dateEffet')}, de cesser les prélèvements après cette date et de m’indiquer comment vous retourner le matériel. Merci de me confirmer la résiliation par écrit et de m’adresser la facture de clôture.`,
-    val(values, 'motif') ? asParagraph(val(values, 'motif')) : '',
+    val(values, 'motif') ? `J’ajoute le contexte, sans le délayer : ${expandProse(val(values, 'motif'), 'motif')}.` : '',
   ]),
 }
 
@@ -366,7 +344,7 @@ const resiliationAssurance: Template = {
   fields: resiliationFields([]),
   build: (values) => letter(values, `Résiliation du contrat d’assurance n°\u00a0${val(values, 'reference')}`, [
     `Je vous notifie la résiliation du contrat d’assurance n°\u00a0${val(values, 'reference')}, souscrit le ${when(values, 'dateContrat')} auprès de ${val(values, 'organisme')}, à effet du ${when(values, 'dateEffet')}, conformément au préavis et aux conditions de ce contrat.`,
-    val(values, 'motif') ? asParagraph(val(values, 'motif')) : '',
+    val(values, 'motif') ? `J’ajoute le contexte, sans le délayer : ${expandProse(val(values, 'motif'), 'motif')}.` : '',
     'Je vous prie de me confirmer la date de fin des garanties et de m’adresser le relevé de situation.',
   ]),
 }
@@ -380,7 +358,7 @@ const resiliationSport: Template = {
   build: (values) => letter(values, `Résiliation de l’abonnement n°\u00a0${val(values, 'reference')}`, [
     `Je vous informe de la résiliation de mon abonnement n°\u00a0${val(values, 'reference')} auprès de ${val(values, 'organisme')}, à compter du ${when(values, 'dateEffet')}. Le contrat avait été souscrit le ${when(values, 'dateContrat')}.`,
     'Je vous prie de mettre fin aux prélèvements automatiques à cette date et de me confirmer par écrit que le contrat est clos.',
-    val(values, 'motif') ? asParagraph(val(values, 'motif')) : '',
+    val(values, 'motif') ? `J’ajoute le contexte, sans le délayer : ${expandProse(val(values, 'motif'), 'motif')}.` : '',
   ]),
 }
 
@@ -400,8 +378,8 @@ const reclamation: Template = {
   ],
   build: (values) => letter(values, val(values, 'objetCourt'), [
     `Je vous écris au sujet suivant : ${val(values, 'objetCourt').replace(/\.$/, '')}.`,
-    `Les faits sont les suivants. Le ${when(values, 'dateFait')} : ${lowerFirst(asParagraph(val(values, 'recit')))}`,
-    `Je vous demande de ${val(values, 'demande').replace(/\.$/, '')} dans un délai de quinze jours à compter de la réception de cette lettre.`,
+    `Les faits, tels que je les ai constatés le ${when(values, 'dateFait')}, sont les suivants : ${expandProse(val(values, 'recit'), 'recit')}.`,
+    `Je vous demande ${expandProse(val(values, 'demande'), 'demande')} dans un délai de quinze jours à compter de la réception de cette lettre.`,
     `Je reste ${acc(values, 'attaché', 'attachée')} à un règlement amiable et je vous remercie de me répondre par écrit. Sans réponse dans ce délai, je me réserverai la possibilité d’engager les autres démarches utiles.`,
   ]),
 }
@@ -431,7 +409,7 @@ const conge: Template = {
     const count = days ? `, soit ${days} ${days === '1' ? 'jour' : 'jours'}` : ''
     return letter(values, `Demande de congé ${val(values, 'typeConge')}`, [
       `Je sollicite un congé ${val(values, 'typeConge')} du ${when(values, 'debut')} au ${when(values, 'fin')} inclus${count}. J’occupe le poste de ${val(values, 'poste')} au sein de ${val(values, 'entreprise')}.`,
-      val(values, 'motif') ? asParagraph(val(values, 'motif')) : '',
+      val(values, 'motif') ? `Le motif de cette absence est le suivant : ${expandProse(val(values, 'motif'), 'motif')}.` : '',
       'Je vous remercie de me confirmer votre accord. J’organiserai la passation utile avant mon départ.',
     ])
   },
@@ -474,7 +452,7 @@ const relance: Template = {
   build: (values) => letter(values, `Facture n°\u00a0${val(values, 'numero')} demeurée impayée`, [
     `Sauf erreur ou omission de ma part, la facture n°\u00a0${val(values, 'numero')} du ${when(values, 'dateFacture')}, d’un montant de ${val(values, 'montant')}, arrivée à échéance le ${when(values, 'echeance')}, n’a pas été réglée.`,
     'Je vous remercie de bien vouloir procéder à son paiement dans un délai de huit jours. Si votre règlement et cette lettre se sont croisés, vous pouvez ne pas en tenir compte.',
-    val(values, 'precisions') ? asParagraph(val(values, 'precisions')) : '',
+    val(values, 'precisions') ? `Je précise encore ceci : ${expandProse(val(values, 'precisions'), 'precision')}.` : '',
   ]),
 }
 
@@ -518,7 +496,7 @@ const amende: Template = {
     return letter(values, `Contestation de l’avis de contravention n°\u00a0${val(values, 'numero')}`, [
       `Je conteste l’avis de contravention n°\u00a0${val(values, 'numero')}, du ${when(values, 'dateAvis')}, concernant le véhicule immatriculé ${val(values, 'immatriculation')}.`,
       ground,
-      asParagraph(val(values, 'explication')),
+      `Les circonstances sont les suivantes : ${expandProse(val(values, 'explication'), 'recit')}.`,
       `Je vous prie d’examiner cette contestation, d’annuler l’avis s’il y a lieu et de m’informer de votre décision par écrit.${val(values, 'pieces') ? '' : ' Je joins la copie de l’avis.'}`,
     ])
   },
@@ -562,7 +540,7 @@ const administration: Template = {
     return letter(values, val(values, 'objet'), [
       `Je me permets de saisir ${organism} au sujet suivant : ${val(values, 'objet').replace(/\.$/, '')}.`,
       val(values, 'reference') ? `Mon numéro ${refName} est le ${val(values, 'reference')}.` : '',
-      asParagraph(val(values, 'demande')),
+      `Ma demande, formulée clairement, est celle-ci : ${expandProse(val(values, 'demande'), 'demande')}.`,
       'Je vous remercie d’examiner cette demande et de me répondre par écrit. Je reste disponible pour tout complément que vous jugerez utile.',
     ])
   },
@@ -586,7 +564,7 @@ const remboursement: Template = {
   ],
   build: (values) => letter(values, `Demande de remboursement de ${val(values, 'montant')}`, [
     `Je vous demande le remboursement de ${val(values, 'montant')}, correspondant à ${val(values, 'objetAchat')}, en date du ${when(values, 'dateAchat')}${val(values, 'reference') ? `, sous la référence ${val(values, 'reference')}` : ''}.`,
-    `Le motif est le suivant : ${lowerFirst(asParagraph(val(values, 'motif')))}`,
+    `Le motif du remboursement est le suivant : ${expandProse(val(values, 'motif'), 'motif')}.`,
     val(values, 'iban')
       ? `Le remboursement peut être effectué sur le compte dont l’IBAN est le ${val(values, 'iban')}.`
       : 'Je vous prie de m’indiquer les modalités du remboursement.',

@@ -2,6 +2,7 @@ import { languageLabel, languageMeta, TARGET_LANGUAGES } from '../lib/languages'
 import { excerptOf, remember, type HistoryRecord } from '../lib/history'
 import { TranslateError, translateText, type Alternative } from '../lib/translate'
 import { copyText, toast } from './toast'
+import { mountTransfer } from './transfer'
 
 const DRAFT = 'correcteur-pro-draft-translate'
 
@@ -41,6 +42,7 @@ export function mountTranslate(host: HTMLElement): TranslateView {
       <button class="btn" id="copy-translation" type="button">Copier</button>
       <button class="btn" id="speak-btn" type="button">Lire</button>
     </div>
+    <div id="translate-transfer"></div>
     <p class="status" id="translate-status" role="status"></p>
     <div class="result" id="translate-result" hidden>
       <p class="meta" id="translate-pair"></p>
@@ -139,6 +141,10 @@ export function mountTranslate(host: HTMLElement): TranslateView {
     result.hidden = false
   }
 
+  mountTransfer(host.querySelector('#translate-transfer')!, {
+    baseName: () => 'traduction',
+    getText: async () => output.textContent?.trim() ? output.textContent : null,
+  })
   host.querySelector('#copy-translation')!.addEventListener('click', async () => {
     const text = output.textContent ?? ''
     if (!text.trim()) return

@@ -11,7 +11,8 @@ import {
   type Values,
 } from '../lib/letters'
 import { polishLetter } from '../lib/polish-letter'
-import { copyText, saveBlob, toast } from './toast'
+import { copyText, toast } from './toast'
+import { mountTransfer } from './transfer'
 
 const PROFILE = 'correcteur-pro-profil'
 const DRAFT = 'correcteur-pro-draft-letter'
@@ -43,12 +44,15 @@ export function mountLetters(host: HTMLElement): LettersView {
         <p class="field-hint">Les champs marqués d’une étoile sont obligatoires. Vos coordonnées restent sur cet appareil pour le prochain courrier.</p>
         <p class="status" id="letter-error" role="alert"></p>
         <div class="toolbar">
-          <button class="btn primary" id="prepare-letter" type="button">Préparer le courrier</button>
-          <button class="btn" id="download-pdf" type="button">Télécharger le PDF</button>
-          <button class="btn" id="download-docx" type="button">Télécharger en Word</button>
+          <button class="btn primary" id="prepare-letter" type="button">Rédiger la lettre</button>
+          <button class="btn" id="another-version" type="button" hidden>Proposer une autre version</button>
           <button class="btn" id="copy-letter" type="button">Copier</button>
           <button class="btn quiet" id="print-letter" type="button">Imprimer</button>
         </div>
+        <div id="letter-transfer"></div>
+        <label class="field" id="letter-editor-label" hidden>Texte de la lettre — modifiez-le avant de le télécharger
+          <textarea id="letter-text" rows="14" aria-label="Texte de la lettre, modifiable"></textarea>
+        </label>
         <p class="letter-note">Ces modèles sont des bases sérieuses. Relisez-les avant l’envoi. Ils ne remplacent pas un conseil juridique.</p>
       </div>
       <div>
@@ -69,6 +73,10 @@ export function mountLetters(host: HTMLElement): LettersView {
   let current: Letter | null = null
   let currentKey = ''
   let busy = false
+  let variant = 0
+  const editorLabel = host.querySelector<HTMLElement>('#letter-editor-label')!
+  const editor = host.querySelector<HTMLTextAreaElement>('#letter-text')!
+  const another = host.querySelector<HTMLButtonElement>('#another-version')!
 
   const readValues = (): Values => {
     const data: Values = {}
@@ -95,8 +103,11 @@ export function mountLetters(host: HTMLElement): LettersView {
       status.textContent = ''
       return
     }
-    renderLetter(preview, template.build(values))
-    status.textContent = 'Aperçu immédiat. La relecture automatique se fait au moment de préparer, copier ou télécharger.'
+    const previewLetter = template.build({ ...values, variant: String(variant) })
+    renderLetter(preview, previewLetter)
+    status.textContent = editor.value
+      ? 'Aperçu rédigé. S’il ne tient pas compte d’un champ modifié, rédigez la lettre à nouveau.'
+      : 'Aperçu rédigé à partir de vos indications. Appuyez sur Rédiger la lettre pour la relire et la modifier.'
   }
 
   const renderForm = () => {
@@ -168,20 +179,23 @@ export function mountLetters(host: HTMLElement): LettersView {
       return null
     }
     error.textContent = ''
-    const key = `${template.id}:${JSON.stringify(values)}`
-    if (current && currentKey === key) return current
+    const key = `${template.id}:${variant}:${JSON.stringify(values)}`
+    if (current && currentKey === key && editor.value.trim()) return current
     if (busy) return null
     busy = true
-    status.textContent = 'Relecture en cours…'
+    status.textContent = 'Rédaction et relecture en cours…'
     try {
-      const built = template.build(values)
+      const built = template.build({ ...values, variant: String(variant) })
       const polished = await polishLetter(built, protectedValues(values))
       current = polished.letter
       currentKey = key
-      renderLetter(preview, current)
+      editor.value = letterToPlain(current)
+      editorLabel.hidden = false
+      another.hidden = !template.id.startsWith('motivation')
+      renderPlain(preview, editor.value)
       status.textContent = polished.reviewed
-        ? 'Courrier relu. Vous pouvez le copier, l’imprimer ou le télécharger.'
-        : 'La typographie a été appliquée. La relecture en ligne était indisponible : relisez le courrier avant l’envoi.'
+        ? 'Lettre rédigée et relue. Vous pouvez modifier le texte, puis le télécharger.'
+        : 'Lettre rédigée. La relecture en ligne était indisponible : relisez le texte avant l’envoi.'
       void remember({
         id: crypto.randomUUID(),
         kind: 'courrier',
@@ -200,25 +214,29 @@ export function mountLetters(host: HTMLElement): LettersView {
     }
   }
 
-  host.querySelector('#prepare-letter')!.addEventListener('click', () => { void ensure('préparer le courrier') })
-  host.querySelector('#download-pdf')!.addEventListener('click', async () => {
-    const letter = await ensure('créer le PDF')
-    if (!letter) return
-    const { pdfBlob } = await import('../lib/export-pdf')
-    saveBlob(pdfBlob(letter), filenameFor(template, 'pdf'))
-    toast('PDF téléchargé.')
+  host.querySelector('#prepare-letter')!.addEventListener('click', () => { void ensure('rédiger le courrier') })
+  another.addEventListener('click', () => {
+    variant += 1
+    current = null
+    currentKey = ''
+    void ensure('proposer une autre version')
   })
-  host.querySelector('#download-docx')!.addEventListener('click', async () => {
-    const letter = await ensure('créer le document Word')
-    if (!letter) return
-    const { docxBlob } = await import('../lib/export-docx')
-    saveBlob(await docxBlob(letter), filenameFor(template, 'docx'))
-    toast('Document Word téléchargé.')
+  editor.addEventListener('input', () => {
+    if (editor.value.trim()) renderPlain(preview, editor.value)
+  })
+  mountTransfer(host.querySelector('#letter-transfer')!, {
+    baseName: () => filenameFor(template, 'txt').replace(/\.txt$/, ''),
+    getText: async () => {
+      const letter = await ensure('enregistrer le courrier')
+      if (!letter && !editor.value.trim()) return null
+      return editor.value
+    },
   })
   host.querySelector('#copy-letter')!.addEventListener('click', async () => {
     const letter = await ensure('copier le courrier')
-    if (!letter) return
-    const ok = await copyText(letterToPlain(letter))
+    const text = editor.value || (letter ? letterToPlain(letter) : '')
+    if (!text.trim()) return
+    const ok = await copyText(text)
     toast(ok ? 'Courrier copié.' : 'La copie a échoué.')
   })
   host.querySelector('#print-letter')!.addEventListener('click', async () => {
@@ -238,6 +256,20 @@ export function mountLetters(host: HTMLElement): LettersView {
       renderForm()
     },
   }
+}
+
+function renderPlain(host: HTMLElement, text: string) {
+  host.replaceChildren()
+  const article = document.createElement('article')
+  article.className = 'sheet'
+  article.lang = 'fr'
+  for (const block of text.split(/\n{2,}/)) {
+    const paragraph = document.createElement('p')
+    paragraph.className = 'letter-body'
+    paragraph.textContent = block.trim()
+    if (paragraph.textContent) article.append(paragraph)
+  }
+  host.append(article)
 }
 
 function renderLetter(host: HTMLElement, letter: Letter) {

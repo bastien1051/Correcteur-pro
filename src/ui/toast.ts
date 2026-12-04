@@ -1,12 +1,12 @@
 let timer = 0
 
-export function toast(message: string): void {
+export function toast(message: string, duration = 4200): void {
   const node = document.querySelector<HTMLElement>('#toast')
   if (!node) return
   node.textContent = message
   node.classList.add('show')
   window.clearTimeout(timer)
-  timer = window.setTimeout(() => node.classList.remove('show'), 4200)
+  timer = window.setTimeout(() => node.classList.remove('show'), duration)
 }
 
 export async function copyText(text: string): Promise<boolean> {

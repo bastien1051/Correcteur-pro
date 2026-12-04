@@ -3,6 +3,7 @@ import { excerptOf, remember, type HistoryRecord } from '../lib/history'
 import { applyReplacements, countChars, escapeHtml } from '../lib/text'
 import { applyTypography, type Issue } from '../lib/typography'
 import { copyText, toast } from './toast'
+import { mountTransfer } from './transfer'
 
 const DRAFT = 'correcteur-pro-draft-correct'
 
@@ -22,6 +23,7 @@ export function mountCorrect(host: HTMLElement): CorrectView {
       <button class="btn quiet" id="clear-correct" type="button">Effacer</button>
       <span class="meta" id="correct-count"></span>
     </div>
+    <div id="correct-transfer"></div>
     <p class="status" id="correct-status" role="status"></p>
     <div class="issues" id="correct-issues"></div>
   `
@@ -191,6 +193,10 @@ export function mountCorrect(host: HTMLElement): CorrectView {
     const ok = await copyText(input.value)
     toast(ok ? 'Texte copié.' : 'La copie a échoué. Sélectionnez le texte à la main.')
     if (ok) void remember(record(input.value))
+  })
+  mountTransfer(host.querySelector('#correct-transfer')!, {
+    baseName: () => 'texte-corrige',
+    getText: async () => input.value.trim() ? input.value : null,
   })
   clearBtn.addEventListener('click', () => {
     if (!input.value) return
