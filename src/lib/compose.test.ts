@@ -1,6 +1,6 @@
 import { writeFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { composeMotivation, expandProse, type MotivationBrief } from './compose'
+import { composeMotivation, elideDe, expandProse, type MotivationBrief } from './compose'
 import { letter, letterToPlain, type Values } from './letters'
 
 function plain(brief: MotivationBrief, variant = 0, identity?: Partial<Values>): string {
@@ -108,6 +108,22 @@ describe('lettre de motivation rédigée', () => {
       expect(text).toContain('Je vous prie d’agréer')
     }
     expect(plain(driver, 0)).not.toBe(plain(driver, 1))
+  })
+
+  it('élide « de » devant une voyelle', () => {
+    expect(elideDe('assistante de librairie')).toBe('d’assistante de librairie')
+    expect(elideDe('chauffeur poids lourd')).toBe('de chauffeur poids lourd')
+    expect(composeMotivation({
+      femme: true,
+      poste: 'assistante de librairie',
+      entreprise: 'Maisons Dupont',
+      metier: 'librairie',
+      experience: 'stage',
+      qualites: 'rigoureuse',
+      why: '',
+      disponibilite: '',
+      type: 'premier',
+    }).subject).toBe('Candidature au poste d’assistante de librairie')
   })
 
   it('formule un motif de résiliation sans recopier la phrase', () => {

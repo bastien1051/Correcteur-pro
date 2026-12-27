@@ -65,7 +65,7 @@ export function fold(value: string): string {
   return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/['’]/g, "'").replace(/\s+/g, ' ').trim()
 }
 
-function elideDe(next: string): string {
+export function elideDe(next: string): string {
   const text = next.trim()
   return /^[aeiouéèêh]/i.test(text) ? `d’${text}` : `de ${text}`
 }
@@ -312,7 +312,7 @@ export function composeMotivation(brief: MotivationBrief, variant = 0): { subjec
       ? `Candidature en reconversion — ${brief.poste}`
       : brief.type === 'spontanee'
         ? `Candidature spontanée — ${brief.poste}`
-        : `Candidature au poste de ${brief.poste}`
+        : `Candidature au poste ${elideDe(brief.poste)}`
   const paragraphs = [
     accroche(brief, variant),
     vousParagraph(brief, sector, variant + 1),

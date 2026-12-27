@@ -1,3 +1,5 @@
+import { HISTORY_STORE, openAppDb } from './db'
+
 export type HistoryKind = 'correction' | 'traduction' | 'courrier'
 
 export type HistoryRecord = {
@@ -16,8 +18,7 @@ export type HistoryRecord = {
   }
 }
 
-const DB_NAME = 'correcteur-pro'
-const STORE = 'history'
+const STORE = HISTORY_STORE
 const LOCAL_KEY = 'correcteur-pro-history'
 const MAX_ITEMS = 40
 
@@ -38,15 +39,7 @@ function writeLocal(items: HistoryRecord[]) {
 }
 
 function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 1)
-    request.onupgradeneeded = () => {
-      const db = request.result
-      if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'id' })
-    }
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
-  })
+  return openAppDb()
 }
 
 function allFrom(db: IDBDatabase): Promise<HistoryRecord[]> {

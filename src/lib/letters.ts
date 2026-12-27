@@ -1,4 +1,4 @@
-import { composeMotivation, expandProse, type LetterKind } from './compose'
+import { composeMotivation, elideDe, expandProse, type LetterKind } from './compose'
 
 export type FieldKind = 'text' | 'textarea' | 'date' | 'select' | 'email' | 'tel'
 
@@ -408,7 +408,7 @@ const conge: Template = {
     const days = val(values, 'jours')
     const count = days ? `, soit ${days} ${days === '1' ? 'jour' : 'jours'}` : ''
     return letter(values, `Demande de congé ${val(values, 'typeConge')}`, [
-      `Je sollicite un congé ${val(values, 'typeConge')} du ${when(values, 'debut')} au ${when(values, 'fin')} inclus${count}. J’occupe le poste de ${val(values, 'poste')} au sein de ${val(values, 'entreprise')}.`,
+      `Je sollicite un congé ${val(values, 'typeConge')} du ${when(values, 'debut')} au ${when(values, 'fin')} inclus${count}. J’occupe le poste ${elideDe(val(values, 'poste'))} au sein de ${val(values, 'entreprise')}.`,
       val(values, 'motif') ? `Le motif de cette absence est le suivant : ${expandProse(val(values, 'motif'), 'motif')}.` : '',
       'Je vous remercie de me confirmer votre accord. J’organiserai la passation utile avant mon départ.',
     ])
@@ -428,8 +428,8 @@ const demission: Template = {
     text('preavis', 'Durée du préavis', { hint: 'Par exemple : un mois, ou la durée prévue par mon contrat.' }),
     date('dernierJour', 'Dernier jour de travail'),
   ],
-  build: (values) => letter(values, `Démission du poste de ${val(values, 'poste')}`, [
-    `Je vous informe de ma décision de démissionner de mon poste de ${val(values, 'poste')} au sein de ${val(values, 'entreprise')}.`,
+  build: (values) => letter(values, `Démission du poste ${elideDe(val(values, 'poste'))}`, [
+    `Je vous informe de ma décision de démissionner de mon poste ${elideDe(val(values, 'poste'))} au sein de ${val(values, 'entreprise')}.`,
     `Conformément à mon contrat, j’effectuerai un préavis de ${val(values, 'preavis').replace(/\.$/, '')}. Mon dernier jour de travail sera le ${when(values, 'dernierJour')}.`,
     'Je vous remercie pour le travail accompli ensemble. Je reste disponible pour organiser la passation dans de bonnes conditions, et je vous prie de m’adresser les documents de fin de contrat ainsi que le solde de tout compte.',
   ]),

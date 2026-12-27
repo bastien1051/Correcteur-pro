@@ -1,5 +1,7 @@
 import { languageLabel, languageMeta, TARGET_LANGUAGES } from '../lib/languages'
 import { excerptOf, remember, type HistoryRecord } from '../lib/history'
+import { prepareDetector, prepareTranslator } from '../lib/ondevice'
+import { isSpeaking, speakText, stopSpeaking } from '../lib/speak'
 import { TranslateError, translateText, type Alternative } from '../lib/translate'
 import { copyText, toast } from './toast'
 import { mountTransfer } from './transfer'
@@ -12,6 +14,7 @@ const ENGINE_NOTE: Record<string, string> = {
   libre: 'Traduction de secours. Relisez le résultat.',
   mymemory: 'Traduction de secours. Relisez le résultat.',
   opus: 'Traduction hors ligne. Relisez-la avec attention.',
+  appareil: 'Traduction faite sur cet appareil.',
 }
 
 export type TranslateView = {
@@ -46,6 +49,7 @@ export function mountTranslate(host: HTMLElement): TranslateView {
     <p class="status" id="translate-status" role="status"></p>
     <div class="result" id="translate-result" hidden>
       <p class="meta" id="translate-pair"></p>
+      <p class="mode-pill" id="translate-mode" hidden></p>
       <p class="plain" id="translate-output"></p>
       <div id="translate-alts"></div>
     </div>
@@ -57,11 +61,11 @@ export function mountTranslate(host: HTMLElement): TranslateView {
   const result = host.querySelector<HTMLElement>('#translate-result')!
   const pair = host.querySelector<HTMLElement>('#translate-pair')!
   const output = host.querySelector<HTMLElement>('#translate-output')!
+  const modePill = host.querySelector<HTMLElement>('#translate-mode')!
   const alts = host.querySelector<HTMLElement>('#translate-alts')!
   const button = host.querySelector<HTMLButtonElement>('#translate-btn')!
   const speakBtn = host.querySelector<HTMLButtonElement>('#speak-btn')!
   let detected = ''
-  let speaking = false
 
   try {
     const saved = sessionStorage.getItem(DRAFT)
@@ -85,12 +89,15 @@ export function mountTranslate(host: HTMLElement): TranslateView {
     button.textContent = 'Traduction…'
     status.textContent = 'Traduction en cours…'
     try {
+      const from = source.value === 'auto' ? '' : source.value
+      if (from) void prepareTranslator(from, target.value)
+      else void prepareDetector()
       const translated = await translateText(
         { text: input.value, source: source.value, target: target.value },
         { onStatus: (message) => { status.textContent = message } },
       )
       detected = translated.detected
-      show(translated.text, translated.detected, target.value, translated.alternatives, translated.engine, translated.frenchReviewed)
+      show(translated.text, translated.detected, target.value, translated.alternatives, translated.engine, translated.frenchReviewed, translated.mode)
       void remember(record(input.value, translated.text, translated.detected, target.value))
     } catch (error) {
       result.hidden = true
@@ -103,11 +110,14 @@ export function mountTranslate(host: HTMLElement): TranslateView {
     }
   }
 
-  function show(text: string, from: string, to: string, alternatives: Alternative[], engine: string, reviewed: boolean) {
+  function show(text: string, from: string, to: string, alternatives: Alternative[], engine: string, reviewed: boolean, mode: 'hors ligne' | 'en ligne' = engine === 'opus' || engine === 'appareil' ? 'hors ligne' : 'en ligne') {
     output.textContent = text
     output.dir = languageMeta(to).dir
     output.lang = to
     pair.textContent = `${languageLabel(from)} → ${languageLabel(to)}`
+    modePill.hidden = false
+    modePill.textContent = mode
+    modePill.dataset.mode = mode
     const note = engine === 'google' ? 'Traduction automatique.' : (ENGINE_NOTE[engine] ?? 'Traduction automatique.')
     const review = to === 'fr'
       ? (reviewed ? ' Le français a été relu.' : ' La relecture française n’a pas pu être faite.')
@@ -158,25 +168,21 @@ export function mountTranslate(host: HTMLElement): TranslateView {
       toast('La lecture vocale n’est pas disponible sur cet appareil.')
       return
     }
-    if (speaking) {
-      window.speechSynthesis.cancel()
-      speaking = false
+    if (isSpeaking()) {
+      stopSpeaking()
       speakBtn.textContent = 'Lire'
       return
     }
-    const utterance = new SpeechSynthesisUtterance(text)
     const meta = languageMeta(target.value)
-    utterance.lang = meta.speech
-    const voice = window.speechSynthesis.getVoices().find((item) => item.lang.toLowerCase().startsWith(meta.speech.slice(0, 2).toLowerCase()))
-    if (voice) utterance.voice = voice
-    utterance.onend = () => {
-      speaking = false
-      speakBtn.textContent = 'Lire'
-    }
-    speaking = true
     speakBtn.textContent = 'Arrêter'
-    window.speechSynthesis.cancel()
-    window.speechSynthesis.speak(utterance)
+    void speakText(text, meta.speech, meta.id, () => {
+      speakBtn.textContent = 'Lire'
+    }).then((started) => {
+      if (!started) {
+        speakBtn.textContent = 'Lire'
+        toast('La lecture vocale n’a pas pu démarrer.')
+      }
+    })
   })
   window.speechSynthesis?.getVoices()
   window.speechSynthesis?.addEventListener?.('voiceschanged', () => { window.speechSynthesis.getVoices() })
@@ -187,7 +193,7 @@ export function mountTranslate(host: HTMLElement): TranslateView {
       if (from) source.value = from
       if (to) target.value = to
       try { sessionStorage.setItem(DRAFT, text) } catch { /* privé */ }
-      if (translated) show(translated, from && from !== 'auto' ? from : 'fr', to || 'fr', [], 'google', to === 'fr' || !to)
+      if (translated) show(translated, from && from !== 'auto' ? from : 'fr', to || 'fr', [], 'google', to === 'fr' || !to, 'en ligne')
       else void run()
     },
   }

@@ -1,4 +1,4 @@
-const CACHE = 'correcteur-pro-v1'
+const CACHE = 'correcteur-pro-v2'
 
 self.addEventListener('install', () => {
   self.skipWaiting()

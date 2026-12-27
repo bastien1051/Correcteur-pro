@@ -1,5 +1,6 @@
 import { polishFrench } from './correct'
 import { googleCode, guessLanguage, isSingleWord, myMemoryCode, type LangCode } from './languages'
+import { detectOnDevice, translateOnDevice } from './ondevice'
 import { opusTranslate } from './opus'
 import { chunkByUtf8, chunkText } from './text'
 
@@ -16,8 +17,9 @@ export type TranslateResult = {
   text: string
   detected: string
   alternatives: Alternative[]
-  engine: 'google' | 'lingva' | 'libre' | 'mymemory' | 'opus'
+  engine: 'appareil' | 'google' | 'lingva' | 'libre' | 'mymemory' | 'opus'
   frenchReviewed: boolean
+  mode: 'hors ligne' | 'en ligne'
 }
 
 type FetchLike = typeof fetch
@@ -124,7 +126,7 @@ async function mapParts(
   return out.join('')
 }
 
-async function translateGoogle(text: string, source: string, target: string, fetchImpl: FetchLike): Promise<Omit<TranslateResult, 'frenchReviewed'>> {
+async function translateGoogle(text: string, source: string, target: string, fetchImpl: FetchLike): Promise<Omit<TranslateResult, 'frenchReviewed' | 'mode'>> {
   let detected = source === 'auto' ? '' : source
   const alternatives: Alternative[] = []
   const single = isSingleWord(text)
@@ -147,7 +149,7 @@ async function translateGoogle(text: string, source: string, target: string, fet
   return { text: translated, detected: detected || guessLanguage(text), alternatives, engine: 'google' }
 }
 
-async function translateLingva(text: string, source: string, target: string, fetchImpl: FetchLike): Promise<Omit<TranslateResult, 'frenchReviewed'>> {
+async function translateLingva(text: string, source: string, target: string, fetchImpl: FetchLike): Promise<Omit<TranslateResult, 'frenchReviewed' | 'mode'>> {
   const src = source === 'auto' ? guessLanguage(text) : source
   const translated = await mapParts(text, 700, false, async (chunk) => {
     const calls = LINGVA.map(async (host) => {
@@ -162,7 +164,7 @@ async function translateLingva(text: string, source: string, target: string, fet
   return { text: translated, detected: src, alternatives: [], engine: 'lingva' }
 }
 
-async function translateLibre(text: string, source: string, target: string, fetchImpl: FetchLike): Promise<Omit<TranslateResult, 'frenchReviewed'>> {
+async function translateLibre(text: string, source: string, target: string, fetchImpl: FetchLike): Promise<Omit<TranslateResult, 'frenchReviewed' | 'mode'>> {
   const src = source === 'auto' ? 'auto' : source
   let detected = source === 'auto' ? '' : source
   const translated = await mapParts(text, 1800, false, async (chunk) => {
@@ -184,7 +186,7 @@ async function translateLibre(text: string, source: string, target: string, fetc
   return { text: translated, detected: detected || guessLanguage(text), alternatives: [], engine: 'libre' }
 }
 
-async function translateMyMemory(text: string, source: string, target: string, fetchImpl: FetchLike): Promise<Omit<TranslateResult, 'frenchReviewed'>> {
+async function translateMyMemory(text: string, source: string, target: string, fetchImpl: FetchLike): Promise<Omit<TranslateResult, 'frenchReviewed' | 'mode'>> {
   const src = source === 'auto' ? guessLanguage(text) : source
   const single = isSingleWord(text)
   let alternatives: string[] = []
@@ -212,18 +214,36 @@ async function reviewFrench(text: string, target: string, fetchImpl: FetchLike):
 
 export async function translateText(
   input: { text: string; source: string; target: string },
-  options?: { fetch?: FetchLike; offline?: typeof opusTranslate; onStatus?: (message: string) => void },
+  options?: {
+    fetch?: FetchLike
+    offline?: typeof opusTranslate
+    onStatus?: (message: string) => void
+    skipReview?: boolean
+    skipOffline?: boolean
+    skipOnDevice?: boolean
+  },
 ): Promise<TranslateResult> {
   const text = input.text.replace(/\r\n/g, '\n').trim()
   if (!text) throw new TranslateError('Écrivez le texte à traduire.')
   if ([...text].length > 20000) throw new TranslateError('Le texte est trop long. Vingt mille caractères au maximum : divisez-le.')
-  const source = input.source || 'auto'
+  let source = input.source || 'auto'
   const target = input.target || 'fr'
+  if (source === 'auto') {
+    const detected = await detectOnDevice(text)
+    if (detected) source = detected
+  }
   if (source !== 'auto' && source === target) {
-    const reviewed = await reviewFrench(text, target, options?.fetch ?? fetch)
-    return { text: reviewed.text, detected: source, alternatives: [], engine: 'google', frenchReviewed: reviewed.frenchReviewed }
+    const reviewed = options?.skipReview ? { text, frenchReviewed: false } : await reviewFrench(text, target, options?.fetch ?? fetch)
+    return { text: reviewed.text, detected: source, alternatives: [], engine: 'google', frenchReviewed: reviewed.frenchReviewed, mode: 'en ligne' }
   }
   const fetchImpl = options?.fetch ?? fetch
+  if (!options?.skipOnDevice && source !== 'auto') {
+    const local = await translateOnDevice(text, source, target)
+    if (local) {
+      const reviewed = options?.skipReview ? { text: local, frenchReviewed: false } : await reviewFrench(local, target, fetchImpl)
+      return { text: reviewed.text, detected: source, alternatives: [], engine: 'appareil', frenchReviewed: reviewed.frenchReviewed, mode: 'hors ligne' }
+    }
+  }
   const engines = [
     () => translateGoogle(text, source, target, fetchImpl),
     () => translateLingva(text, source, target, fetchImpl),
@@ -236,21 +256,23 @@ export async function translateText(
       options?.onStatus?.('Traduction en cours…')
       const result = await engine()
       if (!result.text.trim()) continue
-      const reviewed = await reviewFrench(result.text, target, fetchImpl)
-      return { ...result, text: reviewed.text, frenchReviewed: reviewed.frenchReviewed }
+      const reviewed = options?.skipReview ? { text: result.text, frenchReviewed: false } : await reviewFrench(result.text, target, fetchImpl)
+      return { ...result, text: reviewed.text, frenchReviewed: reviewed.frenchReviewed, mode: 'en ligne' }
     } catch (error) {
       last = error
     }
   }
-  try {
-    const detected = (source === 'auto' ? guessLanguage(text) : source) as LangCode
-    const offline = options?.offline ?? opusTranslate
-    options?.onStatus?.('Les services en ligne ne répondent pas. Préparation de la traduction hors ligne…')
-    const value = await offline(text, detected, target as LangCode, options?.onStatus)
-    const reviewed = await reviewFrench(value, target, fetchImpl)
-    return { text: reviewed.text, detected, alternatives: [], engine: 'opus', frenchReviewed: reviewed.frenchReviewed }
-  } catch (error) {
-    last = error
+  if (!options?.skipOffline) {
+    try {
+      const detected = (source === 'auto' ? guessLanguage(text) : source) as LangCode
+      const offline = options?.offline ?? opusTranslate
+      options?.onStatus?.('Les services en ligne ne répondent pas. Préparation de la traduction hors ligne…')
+      const value = await offline(text, detected, target as LangCode, options?.onStatus)
+      const reviewed = options?.skipReview ? { text: value, frenchReviewed: false } : await reviewFrench(value, target, fetchImpl)
+      return { text: reviewed.text, detected, alternatives: [], engine: 'opus', frenchReviewed: reviewed.frenchReviewed, mode: 'hors ligne' }
+    } catch (error) {
+      last = error
+    }
   }
   const detail = last instanceof Error ? last.message : ''
   throw new TranslateError(
