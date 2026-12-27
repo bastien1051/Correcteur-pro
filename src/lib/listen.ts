@@ -1,8 +1,10 @@
 export type ListenHandle = {
   stop: () => void
+  pause?: () => void
+  resume?: () => void
 }
 
-type RecognitionLike = {
+export type RecognitionLike = {
   lang: string
   continuous: boolean
   interimResults: boolean
@@ -15,16 +17,18 @@ type RecognitionLike = {
   onend: (() => void) | null
 }
 
-type RecognitionCtor = new () => RecognitionLike
+export type RecognitionCtor = new () => RecognitionLike
 
 function recognitionCtor(): RecognitionCtor | null {
-  const host = window as Window & { SpeechRecognition?: RecognitionCtor; webkitSpeechRecognition?: RecognitionCtor }
+  const host = globalThis as typeof globalThis & { SpeechRecognition?: RecognitionCtor; webkitSpeechRecognition?: RecognitionCtor }
   return host.SpeechRecognition ?? host.webkitSpeechRecognition ?? null
 }
 
 export function recognitionSupported(): boolean {
   return Boolean(recognitionCtor())
 }
+
+const RESTART_ERRORS = new Set(['no-speech', 'network', 'aborted', 'audio-capture'])
 
 export function listenOnce(options: {
   lang: string
@@ -86,6 +90,121 @@ export function listenOnce(options: {
   return {
     stop() {
       try { recognition.stop() } catch { try { recognition.abort() } catch { /* déjà arrêté */ } }
+    },
+  }
+}
+
+/** Écoute jusqu’à l’arrêt demandé. Chrome coupe souvent la session : on la relance. */
+export function listenContinuous(options: {
+  lang: string
+  create?: RecognitionCtor
+  onInterim: (text: string) => void
+  onFinal: (text: string) => void
+  onError: (message: string) => void
+  onRestart?: () => void
+}): ListenHandle | null {
+  const Ctor = options.create ?? recognitionCtor()
+  if (!Ctor) {
+    options.onError('La reconnaissance vocale n’est pas disponible sur ce navigateur.')
+    return null
+  }
+
+  let wanted = true
+  let paused = false
+  let recognition: RecognitionLike | null = null
+  let restartTimer: ReturnType<typeof setTimeout> | 0 = 0
+  let backoff = 180
+  let starting = false
+
+  const clearRestart = () => {
+    if (restartTimer) {
+      clearTimeout(restartTimer)
+      restartTimer = 0
+    }
+  }
+
+  const scheduleRestart = () => {
+    if (!wanted || paused || restartTimer) return
+    restartTimer = setTimeout(() => {
+      restartTimer = 0
+      startSession()
+    }, backoff)
+    backoff = Math.min(Math.round(backoff * 1.5), 1400)
+  }
+
+  const startSession = () => {
+    if (!wanted || paused || starting) return
+    starting = true
+    const session = new Ctor()
+    recognition = session
+    session.lang = options.lang
+    session.continuous = true
+    session.interimResults = true
+    session.maxAlternatives = 1
+    session.onresult = (event) => {
+      backoff = 180
+      let interim = ''
+      for (let index = event.resultIndex; index < event.results.length; index += 1) {
+        const piece = event.results[index]
+        if (!piece) continue
+        const said = (piece[0]?.transcript ?? '').trim()
+        if (!said) continue
+        if (piece.isFinal) options.onFinal(said)
+        else interim = `${interim} ${said}`.trim()
+      }
+      options.onInterim(interim)
+    }
+    session.onerror = (event) => {
+      if (!wanted) return
+      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+        wanted = false
+        options.onError('Le micro a été refusé. Autorisez-le pour écouter.')
+        return
+      }
+      if (RESTART_ERRORS.has(event.error)) return
+      options.onError('La reconnaissance vocale s’est interrompue. Nouvelle tentative…')
+    }
+    session.onend = () => {
+      starting = false
+      if (recognition === session) recognition = null
+      if (!wanted || paused) return
+      options.onRestart?.()
+      scheduleRestart()
+    }
+    try {
+      session.start()
+      starting = false
+    } catch {
+      starting = false
+      recognition = null
+      scheduleRestart()
+    }
+  }
+
+  startSession()
+
+  return {
+    stop() {
+      wanted = false
+      paused = false
+      clearRestart()
+      const current = recognition
+      recognition = null
+      try { current?.stop() } catch { try { current?.abort() } catch { /* déjà arrêté */ } }
+    },
+    pause() {
+      if (!wanted) return
+      paused = true
+      clearRestart()
+      const current = recognition
+      recognition = null
+      try { current?.stop() } catch { try { current?.abort() } catch { /* déjà arrêté */ } }
+    },
+    resume() {
+      if (!wanted) return
+      paused = false
+      backoff = 180
+      startSession()
     },
   }
 }

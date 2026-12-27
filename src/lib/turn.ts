@@ -1,3 +1,4 @@
+import { speechChunks } from './captions'
 import { guessLanguage, type LangCode } from './languages'
 import { detectOnDevice, translateOnDevice } from './ondevice'
 import { opusTranslate } from './opus'
@@ -27,19 +28,39 @@ export async function translateTurn(
 ): Promise<TurnResult> {
   const clean = text.replace(/\s+/g, ' ').trim()
   if (!clean) throw new Error('Rien à traduire.')
+  const chunks = speechChunks(clean)
+  if (chunks.length <= 1) return translateChunk(clean, source, target, onStatus)
+  const pieces: TurnResult[] = []
+  for (const chunk of chunks) pieces.push(await translateChunk(chunk, source, target, onStatus))
+  const mode = pieces.some((piece) => piece.mode === 'en ligne') ? 'en ligne' : 'hors ligne'
+  return {
+    text: pieces.map((piece) => piece.text).join(' '),
+    detected: pieces[0]?.detected || source,
+    mode,
+    engine: pieces[0]?.engine || 'google',
+  }
+}
+
+async function translateChunk(
+  clean: string,
+  source: string,
+  target: string,
+  onStatus?: (message: string) => void,
+): Promise<TurnResult> {
   const from = await resolveSource(clean, source)
-  if (from === target) return { text: clean, detected: from, mode: navigator.onLine ? 'en ligne' : 'hors ligne', engine: 'identique' }
+  if (from === target) return { text: clean, detected: from, mode: typeof navigator !== 'undefined' && navigator.onLine ? 'en ligne' : 'hors ligne', engine: 'identique' }
 
   const local = await translateOnDevice(clean, from, target)
   if (local) return { text: local, detected: from, mode: 'hors ligne', engine: 'appareil' }
 
-  if (navigator.onLine) {
+  const online = typeof navigator === 'undefined' || navigator.onLine
+  if (online) {
     try {
-      const online = await translateText(
+      const translated = await translateText(
         { text: clean, source: from, target },
         { skipReview: true, skipOffline: true, onStatus },
       )
-      return { text: online.text, detected: online.detected || from, mode: 'en ligne', engine: online.engine }
+      return { text: translated.text, detected: translated.detected || from, mode: 'en ligne', engine: translated.engine }
     } catch {
       /* repli hors ligne ci-dessous */
     }

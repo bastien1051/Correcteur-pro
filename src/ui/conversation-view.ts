@@ -1,3 +1,4 @@
+import { trimCaptions } from '../lib/captions'
 import {
   conversationExcerpt,
   conversationPlain,
@@ -9,15 +10,15 @@ import {
 } from '../lib/conversations'
 import { formatHistoryDate } from '../lib/history'
 import { languageLabel, languageMeta, TARGET_LANGUAGES } from '../lib/languages'
-import { listenOnce, recognitionSupported, type ListenHandle } from '../lib/listen'
+import { listenContinuous, listenOnce, recognitionSupported, type ListenHandle } from '../lib/listen'
 import { onDeviceSupported, prepareDetector, prepareTranslator } from '../lib/ondevice'
 import { transferFile } from '../lib/save-file'
 import { speakText, stopSpeaking } from '../lib/speak'
 import { translateTurn } from '../lib/turn'
 import { toast } from './toast'
 
-const MAX_BUBBLES = 12
-const IDLE_MS = 20000
+const MAX_VISIBLE = 24
+const INTERIM_MS = 400
 
 export type ConversationView = {
   pause: () => void
@@ -30,7 +31,7 @@ export function mountConversation(host: HTMLElement): ConversationView {
     .join('')
 
   host.innerHTML = `
-    <p class="lede">Choisissez les deux langues. Touchez votre micro, parlez, puis laissez l’autre personne répondre avec le sien. La phrase est traduite et lue à voix haute.</p>
+    <p class="lede">L’écoute continue reçoit l’autre personne sans couper. Touchez votre micro seulement pour répondre. La lecture à voix haute reste coupée tant que vous ne l’activez pas.</p>
     <div class="row talk-langs">
       <label class="field grow">Vous
         <select id="my-lang" aria-label="Votre langue">${langOptions('fr')}</select>
@@ -41,6 +42,7 @@ export function mountConversation(host: HTMLElement): ConversationView {
     </div>
     <div class="toolbar">
       <button class="btn" id="split-toggle" type="button" aria-pressed="false">Face à face</button>
+      <button class="btn" id="speak-toggle" type="button" aria-pressed="false">Lire à voix haute</button>
       <button class="btn" id="pin-talk" type="button">Épingler</button>
       <button class="btn quiet" id="clear-talk" type="button">Effacer</button>
     </div>
@@ -48,8 +50,8 @@ export function mountConversation(host: HTMLElement): ConversationView {
     <div class="talk" id="talk-stage">
       <div class="talk-half them" id="them-half">
         <p class="talk-who" id="them-label">L’autre personne</p>
-        <div class="bubbles" id="them-bubbles"></div>
-        <button class="mic them" id="mic-them" type="button">Micro — l’autre personne</button>
+        <div class="live-captions" id="live-captions" aria-live="polite"></div>
+        <button class="mic them" id="listen-them" type="button">Écoute continue</button>
       </div>
       <div class="talk-half me" id="me-half">
         <div class="bubbles" id="talk-bubbles" aria-live="polite"></div>
@@ -73,206 +75,328 @@ export function mountConversation(host: HTMLElement): ConversationView {
   const status = host.querySelector<HTMLElement>('#talk-status')!
   const stage = host.querySelector<HTMLElement>('#talk-stage')!
   const bubbles = host.querySelector<HTMLElement>('#talk-bubbles')!
-  const themBubbles = host.querySelector<HTMLElement>('#them-bubbles')!
+  const captionsHost = host.querySelector<HTMLElement>('#live-captions')!
+  const listenBtn = host.querySelector<HTMLButtonElement>('#listen-them')!
   const micMe = host.querySelector<HTMLButtonElement>('#mic-me')!
-  const micThem = host.querySelector<HTMLButtonElement>('#mic-them')!
   const splitBtn = host.querySelector<HTMLButtonElement>('#split-toggle')!
+  const speakBtn = host.querySelector<HTMLButtonElement>('#speak-toggle')!
   const typed = host.querySelector<HTMLTextAreaElement>('#talk-typed')!
   const savedHost = host.querySelector<HTMLElement>('#saved-talks')!
   const meLabel = host.querySelector<HTMLElement>('#me-label')!
   const themLabel = host.querySelector<HTMLElement>('#them-label')!
 
-  let turns: ConversationTurn[] = []
+  let session: ConversationTurn[] = []
   let listening: ListenHandle | null = null
-  let activeSide: 'me' | 'them' | null = null
-  let holdTimer = 0
-  let idleTimer = 0
-  let busy = false
-  let queued: { side: 'me' | 'them'; said: string } | null = null
+  let mineHandle: ListenHandle | null = null
+  let continuous = false
+  let myMic = false
+  let speakAloud = false
   let split = false
+  let interimOriginal = ''
+  let interimTranslated = ''
+  let interimTimer = 0
+  let interimSeq = 0
+  let finalChain = Promise.resolve()
+  let holdTimer = 0
 
   const setStatus = (message: string) => { status.textContent = message }
 
   const refreshLabels = () => {
     meLabel.textContent = `Vous · ${languageLabel(myLang.value)}`
     themLabel.textContent = `L’autre personne · ${languageLabel(theirLang.value)}`
-    micMe.textContent = activeSide === 'me' ? 'Je vous écoute…' : `Micro — ${languageLabel(myLang.value)}`
-    micThem.textContent = activeSide === 'them' ? 'Écoute en cours…' : `Micro — ${languageLabel(theirLang.value)}`
-    micMe.classList.toggle('hot', activeSide === 'me')
-    micThem.classList.toggle('hot', activeSide === 'them')
+    micMe.textContent = myMic ? 'Je vous écoute…' : `Micro — ${languageLabel(myLang.value)}`
+    listenBtn.textContent = continuous ? 'Arrêter l’écoute' : 'Écoute continue'
+    micMe.classList.toggle('hot', myMic)
+    listenBtn.classList.toggle('hot', continuous)
+    speakBtn.setAttribute('aria-pressed', speakAloud ? 'true' : 'false')
+    speakBtn.textContent = speakAloud ? 'Lecture activée' : 'Lire à voix haute'
   }
 
-  const stopMic = () => {
-    window.clearTimeout(idleTimer)
+  const stopAll = () => {
+    window.clearTimeout(interimTimer)
     listening?.stop()
+    mineHandle?.stop()
     listening = null
-    activeSide = null
+    mineHandle = null
+    continuous = false
+    myMic = false
+    interimOriginal = ''
+    interimTranslated = ''
     refreshLabels()
   }
 
-  const armIdle = () => {
-    window.clearTimeout(idleTimer)
-    idleTimer = window.setTimeout(() => {
-      if (!listening) return
-      stopMic()
-      setStatus('Micro arrêté après un moment sans parole.')
-    }, IDLE_MS)
-  }
+  const visibleTurns = () => trimCaptions(session, MAX_VISIBLE)
 
   const render = () => {
-    const paint = (root: HTMLElement, forSide: 'me' | 'them' | 'all') => {
-      root.replaceChildren()
-      if (!turns.length) {
-        const empty = document.createElement('p')
-        empty.className = 'notice'
-        empty.textContent = 'Les phrases apparaîtront ici. Seules les douze dernières restent en mémoire, sauf si vous épinglez la conversation.'
-        root.append(empty)
-        return
-      }
-      for (const turn of turns) {
-        if (forSide !== 'all' && turn.side !== forSide && forSide === 'them') {
-          /* les deux côtés voient tout, l’autre moitié est seulement retournée */
-        }
-        const bubble = document.createElement('article')
-        bubble.className = `bubble ${turn.side}`
-        const original = document.createElement('p')
-        original.className = 'bubble-original'
-        original.textContent = turn.original
-        original.lang = turn.source
-        original.dir = languageMeta(turn.source).dir
-        const translated = document.createElement('p')
-        translated.className = 'bubble-translated'
-        translated.textContent = turn.translated
-        translated.lang = turn.target
-        translated.dir = languageMeta(turn.target).dir
-        const meta = document.createElement('p')
-        meta.className = 'bubble-mode'
-        meta.textContent = turn.mode
-        bubble.append(original, translated, meta)
-        root.append(bubble)
-      }
-      root.scrollTop = root.scrollHeight
+    captionsHost.replaceChildren()
+    const shown = visibleTurns().filter((turn) => turn.side === 'them')
+    if (!shown.length && !interimOriginal) {
+      const empty = document.createElement('p')
+      empty.className = 'notice'
+      empty.textContent = 'Les sous-titres apparaîtront ici, en grand. L’écoute continue ne s’arrête pas toute seule.'
+      captionsHost.append(empty)
     }
-    paint(bubbles, 'all')
-    paint(themBubbles, 'all')
+    for (const turn of shown) {
+      captionsHost.append(captionNode(turn.original, turn.translated, turn.mode, turn.source, turn.target, false))
+    }
+    if (interimOriginal) {
+      captionsHost.append(captionNode(interimOriginal, interimTranslated || '…', '', theirLang.value, myLang.value, true))
+    }
+    captionsHost.scrollTop = captionsHost.scrollHeight
+
+    bubbles.replaceChildren()
+    const mine = visibleTurns().filter((turn) => turn.side === 'me')
+    if (!mine.length) {
+      const empty = document.createElement('p')
+      empty.className = 'notice'
+      empty.textContent = 'Vos réponses apparaîtront ici. Seuls les derniers échanges restent affichés, sauf si vous épinglez.'
+      bubbles.append(empty)
+    }
+    for (const turn of mine) {
+      const bubble = document.createElement('article')
+      bubble.className = 'bubble me'
+      const original = document.createElement('p')
+      original.className = 'bubble-original'
+      original.textContent = turn.original
+      const translated = document.createElement('p')
+      translated.className = 'bubble-translated'
+      translated.textContent = turn.translated
+      const meta = document.createElement('p')
+      meta.className = 'bubble-mode'
+      meta.textContent = turn.mode
+      bubble.append(original, translated, meta)
+      bubbles.append(bubble)
+    }
+    bubbles.scrollTop = bubbles.scrollHeight
+  }
+
+  function captionNode(original: string, translated: string, mode: string, source: string, target: string, live: boolean) {
+    const block = document.createElement('article')
+    block.className = live ? 'caption live' : 'caption'
+    const src = document.createElement('p')
+    src.className = 'caption-original'
+    src.textContent = original
+    src.lang = source
+    src.dir = languageMeta(source).dir
+    const dst = document.createElement('p')
+    dst.className = 'caption-translated'
+    dst.textContent = translated
+    dst.lang = target
+    dst.dir = languageMeta(target).dir
+    block.append(src, dst)
+    if (mode) {
+      const meta = document.createElement('p')
+      meta.className = 'bubble-mode'
+      meta.textContent = mode
+      block.append(meta)
+    }
+    return block
   }
 
   const rememberTurn = (turn: ConversationTurn) => {
-    turns = [...turns, turn].slice(-MAX_BUBBLES)
+    session = [...session, turn]
     render()
   }
 
   async function preparePair() {
     if (!onDeviceSupported()) return
-    setStatus('Préparation de la traduction sur l’appareil…')
     await Promise.all([
       prepareDetector(),
-      prepareTranslator(myLang.value, theirLang.value, (ratio) => setStatus(`Modèle hors ligne : ${Math.round(ratio * 100)} %.`)),
+      prepareTranslator(myLang.value, theirLang.value),
       prepareTranslator(theirLang.value, myLang.value),
     ])
   }
 
-  async function handleUtterance(side: 'me' | 'them', said: string) {
-    const original = said.replace(/\s+/g, ' ').trim()
-    if (!original) return
-    if (busy) {
-      queued = { side, said: original }
+  function scheduleInterim(text: string) {
+    interimOriginal = text
+    if (!text) {
+      interimTranslated = ''
+      render()
       return
     }
-    busy = true
-    stopMic()
-    stopSpeaking()
-    const source = side === 'me' ? myLang.value : theirLang.value
-    const target = side === 'me' ? theirLang.value : myLang.value
-    setStatus('Traduction…')
-    try {
-      const result = await translateTurn(original, source, target, setStatus)
-      rememberTurn({
-        side,
-        original,
-        translated: result.text,
-        source,
-        target,
-        mode: result.mode,
-        at: Date.now(),
-      })
-      setStatus(result.mode === 'hors ligne' ? 'Traduit hors ligne.' : 'Traduit en ligne.')
-      busy = false
-      const meta = languageMeta(target)
-      void speakText(result.text, meta.speech, meta.id)
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : 'La traduction a échoué.')
-      busy = false
-    }
-    const next = queued
-    queued = null
-    if (next) void handleUtterance(next.side, next.said)
+    render()
+    window.clearTimeout(interimTimer)
+    const seq = ++interimSeq
+    interimTimer = window.setTimeout(() => {
+      void translateTurn(text, theirLang.value, myLang.value).then((result) => {
+        if (seq !== interimSeq || interimOriginal !== text) return
+        interimTranslated = result.text
+        render()
+      }).catch(() => undefined)
+    }, INTERIM_MS)
   }
 
-  function startListen(side: 'me' | 'them') {
-    if (busy) return
-    if (activeSide === side && listening) {
-      stopMic()
-      setStatus('Micro arrêté.')
+  function appendFinal(said: string) {
+    const original = said.replace(/\s+/g, ' ').trim()
+    if (!original) return
+    interimOriginal = ''
+    interimTranslated = ''
+    interimSeq += 1
+    window.clearTimeout(interimTimer)
+    finalChain = finalChain.then(async () => {
+      try {
+        const result = await translateTurn(original, theirLang.value, myLang.value)
+        rememberTurn({
+          side: 'them',
+          original,
+          translated: result.text,
+          source: theirLang.value,
+          target: myLang.value,
+          mode: result.mode,
+          at: Date.now(),
+        })
+        setStatus(continuous ? 'Écoute continue en cours.' : (result.mode === 'hors ligne' ? 'Traduit hors ligne.' : 'Traduit en ligne.'))
+        if (speakAloud) {
+          listening?.pause?.()
+          const meta = languageMeta(myLang.value)
+          await speakAndWait(result.text, meta.speech, meta.id)
+          await new Promise((resolve) => window.setTimeout(resolve, 250))
+          if (continuous) listening?.resume?.()
+        }
+      } catch (error) {
+        setStatus(error instanceof Error ? error.message : 'La traduction a échoué.')
+      }
+    })
+  }
+
+  function startContinuous() {
+    if (continuous) {
+      stopAll()
+      setStatus('Écoute arrêtée.')
+      render()
       return
     }
-    stopMic()
+    stopAll()
     stopSpeaking()
     if (!recognitionSupported()) {
       setStatus('La reconnaissance vocale n’est pas disponible ici. Écrivez la phrase ci-dessous.')
       return
     }
-    const lang = languageMeta(side === 'me' ? myLang.value : theirLang.value).speech
-    activeSide = side
+    continuous = true
+    refreshLabels()
+    setStatus('Écoute continue en cours.')
+    void preparePair().catch(() => undefined)
+    listening = listenContinuous({
+      lang: languageMeta(theirLang.value).speech,
+      onInterim: (text) => scheduleInterim(text),
+      onFinal: (text) => appendFinal(text),
+      onError: (message) => { if (message) setStatus(message) },
+      onRestart: () => { if (continuous) setStatus('Écoute continue en cours.') },
+    })
+    if (!listening) {
+      continuous = false
+      refreshLabels()
+    }
+  }
+
+  async function handleMine(said: string) {
+    const original = said.replace(/\s+/g, ' ').trim()
+    if (!original) return
+    listening?.pause?.()
+    stopSpeaking()
+    setStatus('Traduction…')
+    try {
+      const result = await translateTurn(original, myLang.value, theirLang.value)
+      rememberTurn({
+        side: 'me',
+        original,
+        translated: result.text,
+        source: myLang.value,
+        target: theirLang.value,
+        mode: result.mode,
+        at: Date.now(),
+      })
+      const meta = languageMeta(theirLang.value)
+      await speakAndWait(result.text, meta.speech, meta.id)
+      setStatus(result.mode === 'hors ligne' ? 'Traduit hors ligne.' : 'Traduit en ligne.')
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'La traduction a échoué.')
+    } finally {
+      myMic = false
+      refreshLabels()
+    }
+  }
+
+  function speakAndWait(text: string, speech: string, code: string): Promise<void> {
+    return new Promise((resolve) => {
+      void speakText(text, speech, code, () => resolve()).then((started) => {
+        if (!started) resolve()
+      })
+    })
+  }
+
+  function startMyMic() {
+    if (myMic) {
+      mineHandle?.stop()
+      mineHandle = null
+      myMic = false
+      refreshLabels()
+      return
+    }
+    if (!recognitionSupported()) {
+      setStatus('La reconnaissance vocale n’est pas disponible ici. Écrivez la phrase ci-dessous.')
+      return
+    }
+    const resumeAfter = continuous
+    if (continuous) listening?.pause?.()
+    stopSpeaking()
+    myMic = true
     refreshLabels()
     setStatus('Parlez maintenant.')
-    void preparePair().catch(() => undefined)
-    listening = listenOnce({
-      lang,
+    mineHandle = listenOnce({
+      lang: languageMeta(myLang.value).speech,
       onPartial: (text) => setStatus(text || 'Parlez maintenant.'),
-      onFinal: (text) => { void handleUtterance(side, text) },
+      onFinal: (text) => { void handleMine(text) },
       onError: (message) => { if (message) setStatus(message) },
       onEnd: () => {
-        listening = null
-        if (activeSide === side) {
-          activeSide = null
-          refreshLabels()
-        }
+        mineHandle = null
+        myMic = false
+        refreshLabels()
+        if (resumeAfter && continuous) listening?.resume?.()
       },
     })
-    armIdle()
+    if (!mineHandle && resumeAfter) listening?.resume?.()
   }
 
-  function bindMic(button: HTMLButtonElement, side: 'me' | 'them') {
-    let pressedAt = 0
-    let held = false
-    button.addEventListener('pointerdown', (event) => {
-      event.preventDefault()
-      pressedAt = Date.now()
-      held = false
-      window.clearTimeout(holdTimer)
-      holdTimer = window.setTimeout(() => {
-        held = true
-        if (activeSide !== side) startListen(side)
-      }, 280)
-    })
-    const release = () => {
-      window.clearTimeout(holdTimer)
-      if (held) {
-        stopMic()
-        return
-      }
-      if (Date.now() - pressedAt < 280) startListen(side)
+  listenBtn.addEventListener('click', () => startContinuous())
+
+  let pressedAt = 0
+  let held = false
+  micMe.addEventListener('pointerdown', (event) => {
+    event.preventDefault()
+    pressedAt = Date.now()
+    held = false
+    window.clearTimeout(holdTimer)
+    holdTimer = window.setTimeout(() => {
+      held = true
+      if (!myMic) startMyMic()
+    }, 280)
+  })
+  const releaseMine = () => {
+    window.clearTimeout(holdTimer)
+    if (held) {
+      mineHandle?.stop()
+      mineHandle = null
+      myMic = false
+      refreshLabels()
+      if (continuous) listening?.resume?.()
+      return
     }
-    button.addEventListener('pointerup', release)
-    button.addEventListener('pointercancel', () => {
-      window.clearTimeout(holdTimer)
-      if (held) stopMic()
-    })
+    if (Date.now() - pressedAt < 280) startMyMic()
   }
+  micMe.addEventListener('pointerup', releaseMine)
+  micMe.addEventListener('pointercancel', () => {
+    window.clearTimeout(holdTimer)
+    if (held) {
+      myMic = false
+      refreshLabels()
+    }
+  })
 
-  bindMic(micMe, 'me')
-  bindMic(micThem, 'them')
+  speakBtn.addEventListener('click', () => {
+    speakAloud = !speakAloud
+    refreshLabels()
+  })
 
   myLang.addEventListener('change', () => {
     if (myLang.value === theirLang.value) theirLang.value = myLang.value === 'fr' ? 'en' : 'fr'
@@ -280,6 +404,10 @@ export function mountConversation(host: HTMLElement): ConversationView {
   })
   theirLang.addEventListener('change', () => {
     if (myLang.value === theirLang.value) myLang.value = theirLang.value === 'fr' ? 'en' : 'fr'
+    if (continuous) {
+      stopAll()
+      startContinuous()
+    }
     refreshLabels()
   })
 
@@ -292,9 +420,9 @@ export function mountConversation(host: HTMLElement): ConversationView {
   })
 
   host.querySelector('#clear-talk')!.addEventListener('click', () => {
-    stopMic()
+    stopAll()
     stopSpeaking()
-    turns = []
+    session = []
     render()
     setStatus('Conversation effacée de la mémoire.')
   })
@@ -306,18 +434,19 @@ export function mountConversation(host: HTMLElement): ConversationView {
     if (!text) return
     typed.value = ''
     void preparePair().catch(() => undefined)
-    void handleUtterance('me', text)
+    void handleMine(text)
   })
   host.querySelector('#send-them')!.addEventListener('click', () => {
     const text = typed.value.trim()
     if (!text) return
     typed.value = ''
     void preparePair().catch(() => undefined)
-    void handleUtterance('them', text)
+    appendFinal(text)
   })
 
   async function pinCurrent() {
-    if (!turns.length) {
+    await finalChain
+    if (!session.length) {
       toast('Aucune phrase à épingler.')
       return
     }
@@ -325,10 +454,10 @@ export function mountConversation(host: HTMLElement): ConversationView {
       id: crypto.randomUUID(),
       createdAt: Date.now(),
       title: `${languageLabel(myLang.value)} ↔ ${languageLabel(theirLang.value)}`,
-      excerpt: conversationExcerpt(turns),
+      excerpt: conversationExcerpt(session),
       myLang: myLang.value,
       theirLang: theirLang.value,
-      turns: [...turns],
+      turns: [...session],
     }
     await pinConversation(record)
     toast('Conversation épinglée sur cet appareil.')
@@ -341,7 +470,7 @@ export function mountConversation(host: HTMLElement): ConversationView {
     if (!items.length) {
       const empty = document.createElement('div')
       empty.className = 'notice'
-      empty.textContent = 'Aucune conversation épinglée. Le bouton Épingler enregistre la conversation en cours, uniquement sur cet appareil.'
+      empty.textContent = 'Aucune conversation épinglée. Le bouton Épingler enregistre toute la session en cours, uniquement sur cet appareil.'
       savedHost.append(empty)
       return
     }
@@ -367,7 +496,7 @@ export function mountConversation(host: HTMLElement): ConversationView {
       open.className = 'btn'
       open.textContent = 'Ouvrir'
       open.addEventListener('click', () => {
-        turns = item.turns.slice(-MAX_BUBBLES)
+        session = [...item.turns]
         myLang.value = item.myLang
         theirLang.value = item.theirLang
         refreshLabels()
@@ -410,8 +539,9 @@ export function mountConversation(host: HTMLElement): ConversationView {
   }
 
   const pause = () => {
-    stopMic()
+    stopAll()
     stopSpeaking()
+    setStatus('Écoute arrêtée : l’application n’est plus au premier plan.')
   }
 
   document.addEventListener('visibilitychange', () => {
@@ -424,8 +554,6 @@ export function mountConversation(host: HTMLElement): ConversationView {
   void refreshSaved()
   if (!recognitionSupported()) {
     setStatus('Sur ce navigateur, la reconnaissance vocale peut manquer. La saisie écrite reste disponible.')
-  } else if (!onDeviceSupported()) {
-    setStatus('La traduction hors ligne du navigateur n’est pas disponible ici. Les phrases passeront par un service gratuit en ligne.')
   }
 
   return { pause, refreshSaved }

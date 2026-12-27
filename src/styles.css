@@ -268,12 +268,26 @@ select { appearance: auto; }
 }
 .talk-half.me { border-color: var(--me); }
 .talk-half.them { border-color: var(--them); }
-.talk:not(.split) #them-bubbles,
-.talk:not(.split) #them-label { display: none; }
+.talk:not(.split) #them-label { display: block; }
 .talk.split { display: grid; min-height: min(78vh, 820px); grid-template-rows: 1fr 1fr; }
 .talk.split .talk-half.them { display: flex; flex-direction: column; transform: rotate(180deg); }
 .talk.split .talk-half.me { display: flex; flex-direction: column; }
 .talk.split .bubbles { flex: 1; }
+.live-captions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 220px;
+  max-height: 52vh;
+  overflow: auto;
+  margin-bottom: 10px;
+  padding: 8px 4px;
+}
+.caption { padding: 4px 2px 10px; border-bottom: 1px solid var(--line); }
+.caption.live { opacity: 0.92; }
+.caption-original { margin: 0; font-size: 1.15rem; font-weight: 700; line-height: 1.35; }
+.caption-translated { margin: 6px 0 0; font-size: 1.45rem; font-weight: 700; line-height: 1.35; color: #064c38; }
+html[data-theme="dark"] .caption-translated { color: #d8fff0; }
 .talk-who { font-weight: 700; margin: 0 0 8px; }
 .bubbles { display: flex; flex-direction: column; gap: 8px; max-height: 46vh; overflow: auto; margin-bottom: 10px; }
 .bubble { border-radius: 16px; padding: 10px 12px; max-width: 92%; }
