@@ -77,6 +77,34 @@ describe('écoute continue', () => {
     vi.useRealTimers()
   })
 
+  it('interrompt l’écoute anglaise puis reprend après la réponse', async () => {
+    vi.useFakeTimers()
+    FakeRecognition.instances = []
+    const finals: string[] = []
+    const handle = listenContinuous({
+      lang: 'en-GB',
+      create: FakeRecognition,
+      onInterim: () => undefined,
+      onFinal: (text) => finals.push(text),
+      onError: () => undefined,
+    })
+    FakeRecognition.instances[0]?.emit([{ isFinal: true, 0: { transcript: 'Please wait.' } }])
+    let switched = false
+    handle?.pause?.(() => { switched = true })
+    await vi.advanceTimersByTimeAsync(200)
+    expect(switched).toBe(true)
+    const pausedCount = FakeRecognition.instances.length
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(FakeRecognition.instances.length).toBe(pausedCount)
+    handle?.resume?.()
+    expect(FakeRecognition.instances.length).toBe(pausedCount + 1)
+    expect(FakeRecognition.instances.at(-1)?.lang).toBe('en-GB')
+    FakeRecognition.instances.at(-1)?.emit([{ isFinal: true, 0: { transcript: 'I can continue.' } }])
+    expect(finals).toEqual(['Please wait.', 'I can continue.'])
+    handle?.stop()
+    vi.useRealTimers()
+  })
+
   it('met l’écoute en pause puis la reprend', async () => {
     vi.useFakeTimers()
     FakeRecognition.instances = []

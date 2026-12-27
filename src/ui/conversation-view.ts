@@ -31,7 +31,7 @@ export function mountConversation(host: HTMLElement): ConversationView {
     .join('')
 
   host.innerHTML = `
-    <p class="lede">L’écoute continue reçoit l’autre personne sans couper. Touchez votre micro seulement pour répondre. La lecture à voix haute reste coupée tant que vous ne l’activez pas.</p>
+    <p class="lede">L’écoute continue reçoit l’autre personne sans couper. Touchez votre micro à tout moment pour répondre : l’écoute s’interrompt aussitôt, puis reprend dès que vous avez fini. La lecture à voix haute reste coupée tant que vous ne l’activez pas.</p>
     <div class="row talk-langs">
       <label class="field grow">Vous
         <select id="my-lang" aria-label="Votre langue">${langOptions('fr')}</select>
@@ -88,6 +88,7 @@ export function mountConversation(host: HTMLElement): ConversationView {
   let session: ConversationTurn[] = []
   let listening: ListenHandle | null = null
   let mineHandle: ListenHandle | null = null
+  let mineGotFinal = false
   let continuous = false
   let myMic = false
   let speakAloud = false
@@ -97,7 +98,6 @@ export function mountConversation(host: HTMLElement): ConversationView {
   let interimTimer = 0
   let interimSeq = 0
   let finalChain = Promise.resolve()
-  let holdTimer = 0
 
   const setStatus = (message: string) => { status.textContent = message }
 
@@ -292,7 +292,6 @@ export function mountConversation(host: HTMLElement): ConversationView {
   async function handleMine(said: string) {
     const original = said.replace(/\s+/g, ' ').trim()
     if (!original) return
-    listening?.pause?.()
     stopSpeaking()
     setStatus('Traduction…')
     try {
@@ -314,84 +313,76 @@ export function mountConversation(host: HTMLElement): ConversationView {
     } finally {
       myMic = false
       refreshLabels()
+      resumeContinuous()
     }
+  }
+
+  function resumeContinuous() {
+    if (!continuous || myMic) return
+    listening?.resume?.()
+    setStatus('Écoute continue en cours.')
   }
 
   function speakAndWait(text: string, speech: string, code: string): Promise<void> {
     return new Promise((resolve) => {
-      void speakText(text, speech, code, () => resolve()).then((started) => {
-        if (!started) resolve()
+      let settled = false
+      const done = () => {
+        if (settled) return
+        settled = true
+        resolve()
+      }
+      const limit = Math.min(20000, Math.max(2500, text.length * 90))
+      window.setTimeout(done, limit)
+      void speakText(text, speech, code, done).then((started) => {
+        if (!started) done()
       })
     })
+  }
+
+  function beginFrenchListen() {
+    mineGotFinal = false
+    mineHandle = listenOnce({
+      lang: languageMeta(myLang.value).speech,
+      onPartial: (text) => setStatus(text || 'Parlez maintenant.'),
+      onFinal: (text) => {
+        mineGotFinal = true
+        void handleMine(text)
+      },
+      onError: (message) => { if (message) setStatus(message) },
+      onEnd: () => {
+        mineHandle = null
+        if (mineGotFinal) return
+        myMic = false
+        refreshLabels()
+        resumeContinuous()
+      },
+    })
+    if (!mineHandle) {
+      myMic = false
+      refreshLabels()
+      resumeContinuous()
+    }
   }
 
   function startMyMic() {
     if (myMic) {
       mineHandle?.stop()
-      mineHandle = null
-      myMic = false
-      refreshLabels()
       return
     }
     if (!recognitionSupported()) {
       setStatus('La reconnaissance vocale n’est pas disponible ici. Écrivez la phrase ci-dessous.')
       return
     }
-    const resumeAfter = continuous
-    if (continuous) listening?.pause?.()
     stopSpeaking()
     myMic = true
     refreshLabels()
     setStatus('Parlez maintenant.')
-    mineHandle = listenOnce({
-      lang: languageMeta(myLang.value).speech,
-      onPartial: (text) => setStatus(text || 'Parlez maintenant.'),
-      onFinal: (text) => { void handleMine(text) },
-      onError: (message) => { if (message) setStatus(message) },
-      onEnd: () => {
-        mineHandle = null
-        myMic = false
-        refreshLabels()
-        if (resumeAfter && continuous) listening?.resume?.()
-      },
-    })
-    if (!mineHandle && resumeAfter) listening?.resume?.()
+    if (continuous && listening?.pause) listening.pause(() => beginFrenchListen())
+    else beginFrenchListen()
   }
 
   listenBtn.addEventListener('click', () => startContinuous())
-
-  let pressedAt = 0
-  let held = false
-  micMe.addEventListener('pointerdown', (event) => {
-    event.preventDefault()
-    pressedAt = Date.now()
-    held = false
-    window.clearTimeout(holdTimer)
-    holdTimer = window.setTimeout(() => {
-      held = true
-      if (!myMic) startMyMic()
-    }, 280)
-  })
-  const releaseMine = () => {
-    window.clearTimeout(holdTimer)
-    if (held) {
-      mineHandle?.stop()
-      mineHandle = null
-      myMic = false
-      refreshLabels()
-      if (continuous) listening?.resume?.()
-      return
-    }
-    if (Date.now() - pressedAt < 280) startMyMic()
-  }
-  micMe.addEventListener('pointerup', releaseMine)
-  micMe.addEventListener('pointercancel', () => {
-    window.clearTimeout(holdTimer)
-    if (held) {
-      myMic = false
-      refreshLabels()
-    }
-  })
+  micMe.addEventListener('click', () => startMyMic())
 
   speakBtn.addEventListener('click', () => {
     speakAloud = !speakAloud

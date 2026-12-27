@@ -258,8 +258,8 @@ select { appearance: auto; }
 .mode-pill[data-mode="en ligne"] { background: #dce9ff; color: #0050d0; }
 
 .talk { display: flex; flex-direction: column; gap: 12px; }
-.talk:not(.split) .talk-half.me { order: 1; }
-.talk:not(.split) .talk-half.them { order: 2; }
+.talk:not(.split) .talk-half.them { order: 1; }
+.talk:not(.split) .talk-half.me { order: 2; }
 .talk-half {
   background: var(--bg-raised);
   border: 2px solid var(--line);
@@ -277,8 +277,8 @@ select { appearance: auto; }
   display: flex;
   flex-direction: column;
   gap: 12px;
-  min-height: 220px;
-  max-height: 52vh;
+  min-height: 240px;
+  max-height: 58vh;
   overflow: auto;
   margin-bottom: 10px;
   padding: 8px 4px;
@@ -305,7 +305,15 @@ html[data-theme="dark"] .caption-translated { color: #d8fff0; }
   font-size: 1.05rem;
   touch-action: none;
 }
-.mic.me { background: var(--me); color: var(--me-ink); }
+.mic.me {
+  background: var(--me);
+  color: var(--me-ink);
+  position: sticky;
+  bottom: calc(76px + env(safe-area-inset-bottom));
+  z-index: 6;
+  min-height: 76px;
+  font-size: 1.15rem;
+}
 .mic.them { background: var(--them); color: var(--them-ink); }
 .mic.hot { outline: 4px solid #ff2d6a; }
 .me-btn { background: var(--me); color: var(--me-ink); border-color: var(--me); }

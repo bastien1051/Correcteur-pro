@@ -1,6 +1,6 @@
 export type ListenHandle = {
   stop: () => void
-  pause?: () => void
+  pause?: (onPaused?: () => void) => void
   resume?: () => void
 }
 
@@ -49,6 +49,7 @@ export function listenOnce(options: {
   recognition.interimResults = true
   recognition.maxAlternatives = 1
   let finalText = ''
+  let interimText = ''
   let closed = false
   const close = () => {
     if (closed) return
@@ -64,7 +65,11 @@ export function listenOnce(options: {
       if (piece.isFinal) finalText = `${finalText} ${said}`.trim()
       else interim = `${interim} ${said}`.trim()
     }
+    interimText = interim
     options.onPartial?.(finalText || interim)
+    if (finalText && !interim) {
+      try { recognition.stop() } catch { /* la fin de parole suffit */ }
+    }
   }
   recognition.onerror = (event) => {
     if (event.error === 'aborted' || event.error === 'no-speech') {
@@ -77,7 +82,8 @@ export function listenOnce(options: {
     else options.onError('La reconnaissance vocale s’est interrompue.')
   }
   recognition.onend = () => {
-    if (finalText.trim()) options.onFinal(finalText.trim())
+    const said = (finalText || interimText).trim()
+    if (said) options.onFinal(said)
     close()
   }
   try {
@@ -192,18 +198,38 @@ export function listenContinuous(options: {
       recognition = null
       try { current?.stop() } catch { try { current?.abort() } catch { /* déjà arrêté */ } }
     },
-    pause() {
-      if (!wanted) return
+    pause(onPaused?: () => void) {
+      if (!wanted) {
+        onPaused?.()
+        return
+      }
       paused = true
       clearRestart()
       const current = recognition
       recognition = null
-      try { current?.stop() } catch { try { current?.abort() } catch { /* déjà arrêté */ } }
+      if (!current) {
+        onPaused?.()
+        return
+      }
+      let settled = false
+      const done = () => {
+        if (settled) return
+        settled = true
+        onPaused?.()
+      }
+      const previous = current.onend
+      current.onend = () => {
+        previous?.()
+        done()
+      }
+      try { current.abort() } catch { done() }
+      setTimeout(done, 160)
     },
     resume() {
       if (!wanted) return
       paused = false
       backoff = 180
+      if (recognition || starting) return
       startSession()
     },
   }
